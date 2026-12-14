@@ -1,0 +1,154 @@
+name: build-ipa
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Build unsigned IPA
+        run: |
+          mkdir -p Payload/Skincare.app
+          cat > main_app.swift <<'EOF_SWIFT'
+          import UIKit
+          import WebKit
+
+          @main
+          class AppDelegate: UIResponder, UIApplicationDelegate {
+            var window: UIWindow?
+            func application(_ application: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+              let web = WKWebView()
+              web.scrollView.contentInsetAdjustmentBehavior = .never
+              let url = Bundle.main.url(forResource: "index", withExtension: "html")!
+              web.loadFileURL(url, allowingReadAccessTo: url)
+              let vc = UIViewController()
+              vc.view = web
+              window = UIWindow(frame: UIScreen.main.bounds)
+              window?.rootViewController = vc
+              window?.makeKeyAndVisible()
+              return true
+            }
+          }
+          EOF_SWIFT
+          cat > Payload/Skincare.app/Info.plist <<'EOF_PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+          <key>CFBundleIdentifier</key><string>com.milo.skincare</string>
+          <key>CFBundleName</key><string>Skincare</string>
+          <key>CFBundleDisplayName</key><string>护肤打卡</string>
+          <key>CFBundleExecutable</key><string>Skincare</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleVersion</key><string>1</string>
+          <key>CFBundleShortVersionString</key><string>1.0</string>
+          <key>MinimumOSVersion</key><string>15.0</string>
+          <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+          <key>UIDeviceFamily</key><array><integer>1</integer></array>
+          <key>UILaunchScreen</key><dict/>
+          </dict></plist>
+          EOF_PLIST
+          cat > Payload/Skincare.app/index.html <<'EOF_HTML'
+          <!doctype html>
+          <html lang="zh-CN">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+          <title>护肤打卡</title>
+          <meta name="claude:search" content="一个每日护肤打卡小应用。分早晚两套护肤步骤，点一下即可打卡，可增删步骤、记录皮肤状态，并在月历上查看坚持情况。">
+          <style>
+          :root{color-scheme:light;--bg:#eef4f3;--card:#fff;--ink:#173b3a;--sub:#587573;--line:#d3e2e0;--main:#1f7a74;--on:#fff;--half:#b9ddd8;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+          @media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0f1f1f;--card:#172c2c;--ink:#e4f1ef;--sub:#9bb8b5;--line:#2b4645;--main:#62c4ba;--on:#08211f;--half:#2d5a56}}
+          :root[data-theme=dark]{color-scheme:dark;--bg:#0f1f1f;--card:#172c2c;--ink:#e4f1ef;--sub:#9bb8b5;--line:#2b4645;--main:#62c4ba;--on:#08211f;--half:#2d5a56}
+          *{box-sizing:border-box}
+          body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,"PingFang SC",sans-serif}
+          main{max-width:460px;margin:auto;padding:20px 16px 40px}
+          h1{font-size:28px;margin:0}
+          h2{font-size:17px;margin:24px 0 8px}
+          p{margin:0;color:var(--sub)}
+          button,input,textarea{font:inherit;color:inherit}
+          button{background:none;border:0;cursor:pointer}
+          .row{display:flex;align-items:center;border-bottom:1px solid var(--line)}
+          .step{flex:1;display:flex;gap:12px;align-items:center;padding:12px 0;text-align:left}
+          .dot{width:26px;height:26px;border-radius:50%;border:2px solid var(--main);display:grid;place-items:center;flex:none}
+          [aria-pressed=true] .dot{background:var(--main);color:var(--on)}
+          .box{background:var(--card);border-radius:18px;padding:4px 16px 12px}
+          .add{display:flex;gap:8px;margin-top:10px}
+          input,textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+          .add button{color:var(--main);white-space:nowrap}
+          .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;text-align:center}
+          .cal span{aspect-ratio:1;display:grid;place-items:center;border-radius:50%;font-size:14px}
+          .cal .h{background:var(--half)}.cal .f{background:var(--main);color:var(--on)}.cal .t{outline:2px solid var(--main)}
+          </style>
+          </head>
+          <body>
+          <main>
+          <h1 id="streak"></h1>
+          <p id="date"></p>
+          <div id="routines"></div>
+          <h2>今天皮肤怎么样</h2>
+          <textarea id="note" rows="3" placeholder="比如：下巴冒痘、有点干" aria-label="皮肤状态记录"></textarea>
+          <h2 id="month"></h2>
+          <div class="box" style="padding:12px"><div class="cal" id="cal"></div></div>
+          <p>深色是早晚全部完成，浅色是完成了一部分。记录保存在本机浏览器里，清除浏览数据会丢失。</p>
+          </main>
+          <script>
+          const KEY='skincare-v1';
+          let data={steps:{am:['洁面','爽肤水','精华','面霜','防晒'],pm:['卸妆','洁面','爽肤水','精华','面霜']},days:{}};
+          try{const s=JSON.parse(localStorage.getItem(KEY));if(s&&s.steps&&s.days)data=s}catch(e){}
+          const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){}};
+          const key=d=>d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate();
+          const $=id=>document.getElementById(id);
+          const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+          let today=key(new Date());
+          const day=()=>data.days[today]||(data.days[today]={am:[],pm:[],note:''});
+          function render(){
+            const now=new Date();today=key(now);
+            const d=data.days[today]||{am:[],pm:[],note:''};
+            const box=$('routines');box.textContent='';
+            for(const [p,name] of [['am','早上'],['pm','晚上']]){
+              box.append(el('h2','',name));
+              const card=el('div','box');
+              data.steps[p].forEach((s,i)=>{
+                const row=el('div','row'),b=el('button','step'),on=d[p].includes(s);
+                b.setAttribute('aria-pressed',on);
+                b.append(el('span','dot',on?'✓':''),el('span','',s));
+                b.onclick=()=>{const t=day();t[p]=on?t[p].filter(x=>x!==s):[...t[p],s];mark();save();render()};
+                const x=el('button','', '×');x.setAttribute('aria-label','删除'+s);
+                x.onclick=()=>{if(x.textContent==='×'){x.textContent='删除？';return}data.steps[p].splice(i,1);const t=day();t[p]=t[p].filter(v=>v!==s);mark();save();render()};
+                row.append(b,x);card.append(row);
+              });
+              const add=el('div','add'),input=el('input'),btn=el('button','','添加步骤');
+              input.placeholder='新步骤，如面膜';input.setAttribute('aria-label',name+'新步骤');
+              btn.onclick=()=>{const v=input.value.trim();if(v&&!data.steps[p].includes(v)){data.steps[p].push(v);mark();save();render()}};
+              add.append(input,btn);card.append(add);box.append(card);
+            }
+            let n=0;const c=new Date(now);
+            if(!any(key(c)))c.setDate(c.getDate()-1);
+            while(any(key(c))){n++;c.setDate(c.getDate()-1)}
+            $('streak').textContent=n?'已连续打卡 '+n+' 天':'今天开始打卡吧';
+            $('date').textContent=now.toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'});
+            $('note').value=d.note;
+            const y=now.getFullYear(),m=now.getMonth();
+            $('month').textContent=(m+1)+'月记录';
+            const cal=$('cal');cal.textContent='';
+            for(const w of '日一二三四五六')cal.append(el('span','',w));
+            for(let i=0;i<new Date(y,m,1).getDay();i++)cal.append(el('span'));
+            for(let i=1;i<=new Date(y,m+1,0).getDate();i++){
+              const k=key(new Date(y,m,i)),r=data.days[k];
+              cal.append(el('span',(r&&r.full?'f':any(k)?'h':'')+(k===today?' t':''),i));
+            }
+          }
+          function any(k){const r=data.days[k];return !!r&&r.am.length+r.pm.length>0}
+          function mark(){const t=day();t.full=['am','pm'].every(p=>data.steps[p].every(s=>t[p].includes(s)))&&any(today)}
+          $('note').oninput=e=>{day().note=e.target.value;save()};
+          document.addEventListener('visibilitychange',()=>{if(!document.hidden)render()});
+          render();
+          </script>
+          </body>
+          </html>
+          EOF_HTML
+          xcrun -sdk iphoneos swiftc -parse-as-library -target arm64-apple-ios15.0 main_app.swift -o Payload/Skincare.app/Skincare
+          zip -r Skincare.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Skincare-ipa
+          path: Skincare.ipa
